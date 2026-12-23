@@ -997,6 +997,8 @@ function tipoLabel(sk) {
 // 'notas' (Campos Harmônicos do Bardo), cuja disponibilidade depende das
 // 7 Notas Musicais estarem todas ativas, e não de usos/recarga.
 function isReady(sk, p) {
+  // Contrabando na mão do Aliado: dá pra devolver mesmo sem cargas.
+  if (sk.contrabando && ehContrabando(sk)) return true;
   if (sk.tipo==='infinite') return true;
   if (sk.tipo==='perturn')  return sk.usosAtuais > 0;
   if (sk.tipo==='luta' || sk.tipo==='sessao') return sk.usosAtuais > 0;
@@ -1256,6 +1258,16 @@ function falharHabilidadeClick(pid, skid) {
 }
 
 function useSkill(pid, skid) {
+  // "Contrabando" (Mercenário): quem recebeu devolve; o dono escolhe a Técnica
+  // num modal antes de gastar qualquer coisa.
+  const alvo = PLAYERS.find(x => x.id === pid);
+  const skAlvo = alvo && alvo.skills.find(s => s.id === skid);
+  if (skAlvo && ehContrabando(skAlvo)) {
+    if (skAlvo.contrabando && skAlvo.contrabando.donoId !== pid) devolverContrabando(pid, skid);
+    else if (isReady(skAlvo, alvo)) abrirContrabandoModal(pid, skid);
+    return;
+  }
+
   const r = consumirRecursosHabilidade(pid, skid);
   if (!r) return;
   const { p, sk } = r;
@@ -1728,6 +1740,7 @@ function resetLuta() {
   INITIATIVE = [];
   turnoAtualId = null;
   combatAtivo = false;
+  desfazerContrabando(); // antes, pra cada um recarregar as próprias Habilidades
   PLAYERS.forEach(p => {
     p.acoesAtuais = p.acoesMax ?? ACOES_POR_TURNO_PADRAO;
     p.gritoDeGuerraAtivo = false;
@@ -2318,12 +2331,13 @@ function renderNarradorGroup(list, containerId, editable, isBank) {
         const formaSombriaAtivaBadge = formaSombriaAtivaChip ? `<span class="chip-badge" style="background:var(--red-bg);color:var(--red);border:1px solid var(--red-bd)" title="Clique para desativar a Forma Sombria">🐼 Desativar</span>` : '';
         const longoAlcanceBadge = habilidadeEhLongoAlcance(p, sk) ? `<span class="chip-badge" style="background:rgba(74,143,212,0.15);color:var(--blue);border:1px solid var(--blue-bd)" title="Habilidade de longo alcance">🎯</span>` : '';
         const trocaElementarBadge = sk.custoReduzidoTrocaElementarPendente ? `<span class="chip-badge" style="background:rgba(74,143,212,0.15);color:var(--blue);border:1px solid var(--blue-bd)" title="Troca Elementar — −1 Ação no próximo lançamento">🌀 −1 Ação</span>` : '';
+        const contrabandoBadge = sk.contrabando ? `<span class="chip-badge" style="background:rgba(74,143,212,0.15);color:var(--blue);border:1px solid var(--blue-bd)" title="Trocada por Contrabando">${escHtml(rotuloContrabando(sk))}</span>` : '';
         const podeRecarregar = !temUso && ['turno_N','luta','sessao','perturn'].includes(sk.tipo);
         const recarregarBtn = podeRecarregar
           ? `<button class="chip-reload-btn" onclick="event.stopPropagation();recarregarHabilidadeNarrador(${p.id},'${sk.id}')" title="Recarregar agora"><i class="ti ti-reload"></i></button>`
           : '';
         return `<div class="skill-chip sc-${cor} ${(ready || formaSombriaAtivaChip)?'':'used'}" onclick="useSkill(${p.id},'${sk.id}')" title="${sk.name}\n${lendarioTooltip}${descTooltip}${corromperTooltip}${statusTooltip}${efeitoSecTxt}">
-          <span class="chip-dot"></span><span class="chip-name">${sk.lendario ? '✨ ' : ''}${sk.ritualMacabro ? '🌀 ' : ''}${sk.encantamentoItemId ? '🔮 ' : ''}${sk.name}</span><span class="chip-badge">${tipoLabel(sk)}</span>${efeitoSecBadge}${magharBadge}${filosofiaBadge}${furiaOrcHabBadge}${bloqueadaBadge}${formaSombriaAtivaBadge}${longoAlcanceBadge}${trocaElementarBadge}${extra}${recarregarBtn}
+          <span class="chip-dot"></span><span class="chip-name">${sk.lendario ? '✨ ' : ''}${sk.ritualMacabro ? '🌀 ' : ''}${sk.encantamentoItemId ? '🔮 ' : ''}${sk.name}</span><span class="chip-badge">${tipoLabel(sk)}</span>${efeitoSecBadge}${magharBadge}${filosofiaBadge}${furiaOrcHabBadge}${bloqueadaBadge}${formaSombriaAtivaBadge}${longoAlcanceBadge}${trocaElementarBadge}${contrabandoBadge}${extra}${recarregarBtn}
         </div>`;
       }).join('');
       gruposHtml += `<div class="nar-skill-group">
@@ -2975,6 +2989,7 @@ function renderJogador() {
         <div class="sk-tags">
           <span class="sk-tag">${sk.cost===0?'0 ações':sk.cost===1?'1 ação':'2 ações'}</span>
           ${sk.custoReduzidoTrocaElementarPendente ? `<span class="sk-tag" style="background:rgba(74,143,212,0.15);color:var(--blue)" title="Troca Elementar: −1 Ação no próximo lançamento">🌀 −1 Ação (Troca Elementar)</span>` : ''}
+          ${sk.contrabando ? `<span class="sk-tag" style="background:rgba(74,143,212,0.15);color:var(--blue)" title="Trocada por Contrabando">${escHtml(rotuloContrabando(sk))}</span>` : ''}
           <span class="sk-tag">${tipoLabel(sk)}</span>
           ${mstTagCard}
           ${habilidadeEhLongoAlcance(p, sk) ? `<span class="sk-tag" style="background:rgba(74,143,212,0.15);color:var(--blue)" title="Habilidade de longo alcance">🎯 Longo Alcance</span>` : ''}

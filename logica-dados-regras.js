@@ -2417,6 +2417,146 @@ function escolherConclamar(pid, skidAlvo) {
   renderAll();
 }
 
+// ─── "Contrabando" (Mercenário) ─────────────────────────────────────────────
+// Troca o Contrabando por uma Técnica (verde) de um Aliado. A Técnica vai pro
+// Mercenário e o Contrabando vai pro Aliado, cada um com a recarga e os usos
+// que já tinha. O Aliado desfaz a troca usando o Contrabando (gasta a Ação,
+// sem consumir carga); Reset de Luta e Encerrar Combate também desfazem.
+// As duas Habilidades trocadas levam sk.contrabando = { trocaId, donoId }.
+function ehContrabando(sk) {
+  return sk.bancoId === 'mercenario_contrabando' || sk.id === 'sk_banco_mercenario_contrabando';
+}
+
+// Listas onde uma Habilidade do personagem pode estar (na Forma de Dragão as
+// de Classe ficam guardadas no backup).
+function listasDeHabilidades(p) {
+  return [p.skills, p.formaDragaoBackup && p.formaDragaoBackup.skills].filter(Boolean);
+}
+
+// true se a Habilidade do Banco está emprestada a outro personagem — ela
+// continua sendo do dono, então não pode ser adicionada de novo.
+function habilidadeDoBancoEmprestada(p, bancoId) {
+  return PLAYERS.some(o => o.id !== p.id && listasDeHabilidades(o).some(lista =>
+    lista.some(sk => sk.bancoId === bancoId && sk.contrabando && sk.contrabando.donoId === p.id)));
+}
+
+function rotuloContrabando(sk) {
+  const dono = PLAYERS.find(x => x.id === sk.contrabando.donoId);
+  return '🤝 de ' + (dono ? dono.name : '?');
+}
+
+function tecnicasTrocaveis(p, aliado) {
+  return (aliado.skills || []).filter(sk =>
+    sk.color === 'green'
+    && !sk.contrabando
+    && !sk.encantamentoItemId
+    && !/^sk_(geral|racial|origem|classe|forma)_/.test(sk.id)
+    && !p.skills.some(s => s.id === sk.id));
+}
+
+function abrirContrabandoModal(pid, skid) {
+  const overlay = document.getElementById('modal-criacao-anao-overlay');
+  const p = PLAYERS.find(x => x.id === pid);
+  if (!overlay || !p) return;
+
+  const grupos = PLAYERS
+    .filter(a => a.id !== p.id && !(a.isNPC && a.npcTipo === 'inimigo'))
+    .filter(a => !(a.skills || []).some(ehContrabando))
+    .map(a => {
+      const opcoes = tecnicasTrocaveis(p, a).map(sk => {
+        const info = sk.tipo === 'turno_N' && sk.cdRestante > 0
+          ? `em recarga: ${sk.cdRestante} ${sk.cdRestante === 1 ? 'turno' : 'turnos'}`
+          : (sk.tipo !== 'infinite' ? `usos: ${sk.usosAtuais}/${sk.usosMax}` : 'livre');
+        return `<button class="tm-opcao tm-opcao-blue" onclick="escolherContrabando(${p.id},'${skid}',${a.id},'${sk.id}')">
+          <span class="tm-opcao-nome">${escHtml(sk.name)}</span>
+          <span class="tm-opcao-info">${info}</span>
+        </button>`;
+      }).join('');
+      return opcoes ? `<div style="font-size:12px;color:var(--text2);margin-top:6px">${escHtml(a.name)}</div>${opcoes}` : '';
+    }).join('');
+
+  overlay.innerHTML = `
+    <div class="modal" style="max-width:380px" onclick="event.stopPropagation()">
+      <h3><i class="ti ti-arrows-exchange"></i> Contrabando</h3>
+      <div style="font-size:12.5px;color:var(--text2);margin-bottom:10px;line-height:1.5">
+        Escolha a Técnica de um Aliado para trocar:
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px;max-height:50vh;overflow-y:auto">
+        ${grupos || '<div style="font-size:12.5px">Nenhum Aliado tem uma Técnica disponível para troca.</div>'}
+      </div>
+      <button class="tm-cancelar" style="margin-top:10px" onclick="fecharCriacaoAnaoModal()">Cancelar</button>
+    </div>`;
+  overlay.classList.add('open');
+}
+
+function escolherContrabando(pid, skid, aliadoId, skidAliado) {
+  const p = PLAYERS.find(x => x.id === pid);
+  const aliado = PLAYERS.find(x => x.id === aliadoId);
+  fecharCriacaoAnaoModal();
+  if (!p || !aliado || !tecnicasTrocaveis(p, aliado).some(s => s.id === skidAliado)) return;
+  // Só consome Ação e carga agora — cancelar o modal não custa nada.
+  const r = consumirRecursosHabilidade(pid, skid);
+  if (!r) return;
+
+  const contrabando = r.sk;
+  const tecnica = aliado.skills.find(s => s.id === skidAliado);
+  const trocaId = 'troca_' + Date.now();
+  contrabando.contrabando = { trocaId, donoId: p.id };
+  tecnica.contrabando = { trocaId, donoId: aliado.id };
+  p.skills[p.skills.indexOf(contrabando)] = tecnica;
+  aliado.skills[aliado.skills.indexOf(tecnica)] = contrabando;
+  saveState();
+  renderAll();
+}
+
+// O Aliado usa o Contrabando pra recuperar a Técnica dele.
+function devolverContrabando(pid, skid) {
+  const p = PLAYERS.find(x => x.id === pid);
+  const sk = p && p.skills.find(s => s.id === skid);
+  if (!sk || !sk.contrabando) return;
+  if (furiaBloqueiaHabilidade(p, sk) || formaSombriaBloqueiaHabilidade(p, sk)) {
+    alert(`${p.name} não pode usar essa Habilidade agora.`);
+    return;
+  }
+  const custo = sk.cost || 0;
+  const atuais = p.acoesAtuais ?? p.acoesMax ?? ACOES_POR_TURNO_PADRAO;
+  if (atuais < custo) {
+    alert(`Ações insuficientes! "${sk.name}" custa ${custo} ${custo === 1 ? 'ação' : 'ações'}, e ${p.name} só tem ${atuais} neste turno.`);
+    return;
+  }
+  p.acoesAtuais = atuais - custo;
+  desfazerContrabando(sk.contrabando.trocaId);
+  saveState();
+  renderAll();
+}
+
+// Devolve cada Habilidade da troca ao seu dono. Sem trocaId, desfaz todas.
+function desfazerContrabando(trocaId) {
+  const movidas = [];
+  PLAYERS.forEach(p => listasDeHabilidades(p).forEach(lista => lista.forEach(sk => {
+    if (sk.contrabando && (!trocaId || sk.contrabando.trocaId === trocaId)) {
+      movidas.push({ portador: p, lista, sk });
+    }
+  })));
+  // Cada Habilidade volta pro lugar (e pra lista) que a outra ocupava.
+  const vagas = movidas.map(m => ({ ...m, indice: m.lista.indexOf(m.sk) }));
+  movidas.forEach(m => {
+    const { donoId, trocaId: id } = m.sk.contrabando;
+    const vaga = vagas.find(v => v.portador.id === donoId && v.sk.contrabando.trocaId === id);
+    m.destino = vaga;
+    m.dono = PLAYERS.find(x => x.id === donoId);
+  });
+  movidas.forEach(m => m.lista.splice(m.lista.indexOf(m.sk), 1));
+  movidas
+    .sort((a, b) => (a.destino ? a.destino.indice : 0) - (b.destino ? b.destino.indice : 0))
+    .forEach(m => {
+      delete m.sk.contrabando;
+      if (!m.dono) return; // dono excluído da campanha
+      if (m.destino) m.destino.lista.splice(m.destino.indice, 0, m.sk);
+      else m.dono.skills.push(m.sk);
+    });
+}
+
 // "Gambiarra de Alto Nível" (Campeão): lista as Armas do inventário que têm
 // "usos" (item.usos) e/ou Munição automática (Set 12 — ver
 // itemUsaMunicaoAutomatica) pra escolher o que recarregar de graça. "Usos"
@@ -6035,7 +6175,7 @@ function adicionarHabilidadeDoBanco(pid, bancoId) {
   const item = getBancoHabilidades(p).find(h => h.id === bancoId);
   if (!item) return;
   if (!Array.isArray(p.skills)) p.skills = [];
-  const jaTem = p.skills.some(sk => sk.bancoId === item.id);
+  const jaTem = p.skills.some(sk => sk.bancoId === item.id) || habilidadeDoBancoEmprestada(p, item.id);
   if (jaTem) return;
 
   const clsBaseAtual = p.classeBase || getBaseClass(p.cls);

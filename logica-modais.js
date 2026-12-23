@@ -52,6 +52,7 @@ function encerrarCombate() {
   // (Set 12) Testa a Munição das Armas/Instrumentos usados durante o
   // combate que está sendo encerrado — mesma lógica do "Reset Luta" (ver
   // rolarMunicaoFimDeLuta), já que aqui também é um fim de combate de verdade.
+  desfazerContrabando();
   PLAYERS.forEach(p => rolarMunicaoFimDeLuta(p));
   saveState();
   renderAll();
@@ -411,6 +412,8 @@ function editSkill(pid, skid) {
 
 function deleteSkill() {
   if (!modalSkid || !modalPid) return;
+  const emTroca = PLAYERS.find(x => x.id === modalPid)?.skills.find(x => x.id === modalSkid)?.contrabando;
+  if (emTroca) { alert('Essa Habilidade está em uma troca de Contrabando. Desfaça a troca antes de excluir.'); return; }
   if (!confirm('Tem certeza que deseja excluir esta habilidade? Esta ação não pode ser desfeita.')) return;
   const p = PLAYERS.find(x => x.id === modalPid);
   if (p) {
@@ -541,7 +544,7 @@ function renderBancoModal(pid) {
   const abaEhOutraClasse = temOutraClasse && itens.length > 0 && itens[0].classeOrigem !== clsBaseAtualProgresso;
 
   lista.innerHTML = itens.map(item => {
-    const jaTem = (p.skills || []).some(sk => sk.bancoId === item.id);
+    const jaTem = (p.skills || []).some(sk => sk.bancoId === item.id) || habilidadeDoBancoEmprestada(p, item.id);
     // Bloqueia por limite de Nível: total geral esgotado, ou (se for de outra
     // subclasse) cota "livre" esgotada — ou, se for uma aba de outra Classe
     // (Aprendizagem Élfica/Transcendência Intelectual), a cota separada.
